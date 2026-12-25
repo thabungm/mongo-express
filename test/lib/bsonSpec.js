@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import {
-  Binary, BSONSymbol, Code, DBRef, MaxKey, MinKey, ObjectId, Timestamp,
+  Binary, BSONSymbol, Code, DBRef, Double, Int32, Long, MaxKey, MinKey, ObjectId, Timestamp,
 } from 'mongodb';
 
 import * as libBson from '../../lib/bson.js';
@@ -224,6 +224,33 @@ describe('BSON', function () {
       const result = libBson.parseObjectId(test);
       expect(result).to.have.property('_bsontype', 'ObjectId');
       expect(result.toHexString()).to.equal(objectIdStr);
+    });
+  });
+
+  describe('promoteKeepingDoubles', function () {
+    it('keeps only whole-number doubles wrapped (keep-double-type AC1)', function () {
+      const result = libBson.promoteKeepingDoubles({
+        d: new Double(25),
+        f: new Double(4.4),
+        z: new Double(-0),
+        big: new Double(1e10),
+        i: new Int32(7),
+        l: Long.fromNumber(5),
+        L: Long.fromString('9007199254740993'),
+        s: new BSONSymbol('x'),
+        n: { d: new Double(3) },
+        a: [new Double(1)],
+      });
+      expect(result).to.have.nested.property('d._bsontype', 'Double');
+      expect(result).to.have.nested.property('n.d._bsontype', 'Double');
+      expect(result).to.have.nested.property('a[0]._bsontype', 'Double');
+      expect(result.f).to.equal(4.4);
+      expect(Object.is(result.z, -0)).to.equal(true);
+      expect(result.big).to.equal(1e10);
+      expect(result.i).to.equal(7);
+      expect(result.l).to.equal(5);
+      expect(result.L).to.be.an.instanceof(Long);
+      expect(result.s).to.equal('x');
     });
   });
 });

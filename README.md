@@ -362,6 +362,12 @@ Strings, numbers, lists, booleans, null, etc.
 
 All numbers in Javascript are 64-bit floating points.
 
+**Double**
+
+    Double(number)
+
+Stores the number as a double. A whole number that is stored as a double (for example `25.0`) is shown in the editor as `Double('25')`, so saving the document keeps it a double. A plain whole number such as `25` is saved as a 32-bit integer.
+
 **ObjectID/ObjectId**
 
     ObjectId()
