@@ -1,4 +1,6 @@
-import { BSON, Binary, ObjectId } from 'mongodb';
+import {
+  BSON, Binary, Double, ObjectId,
+} from 'mongodb';
 import { expect } from 'chai';
 import htmlParser from 'node-html-parser';
 
@@ -10,6 +12,10 @@ import {
 const { UUID } = BSON;
 
 const toBinaryUUID = (uuid) => new Binary(Buffer.from(uuid.replaceAll('-', ''), 'hex'), Binary.SUBTYPE_UUID);
+
+// Each run gets a collection of its own, so HubLaunch can run these cases side by side.
+const caseToken = (process.env.HULA_E2E_CASE_TOKEN || new ObjectId().toHexString())
+  .replaceAll(/[^\w-]/g, '-').slice(0, 60);
 
 // Run a simple search with the default String type and report how many rows came back.
 const countStringSearch = (request, dbName, urlColName, key, value) => request
@@ -209,6 +215,41 @@ describe('Router collection', () => {
 
   it('GET /db/<dbName>/dropIndex/<collection> should drop index');
   it('GET /db/<dbName>/updateCollections/<collection> should updateCollections');
+
+  describe('whole-number doubles on the collection page and exports', () => {
+    const kdtColName = `kdt-${caseToken}`;
+    const kdtUrlColName = encodeURIComponent(kdtColName);
+    const query = { query: '{marker:\'kdt-ac5\'}' };
+
+    // Created through the app so its cached collection list (checked by the :collection param) knows it.
+    before(() => request.post(`/db/${dbName}`).send({ collection: kdtColName }).expect(302));
+    after(() => client.db().collection(kdtColName).drop().catch(() => {}));
+
+    it('table, row link, JSON and CSV exports show a whole-number double as before (keep-double-type AC5)', async () => {
+      const _id = new ObjectId();
+      await client.db().collection(kdtColName).insertOne({ _id, marker: 'kdt-ac5', d: new Double(25) });
+      try {
+        const page = await request.get(`/db/${dbName}/${kdtUrlColName}`).query(query).expect(200);
+        const rows = htmlParser.parse(page.text).querySelectorAll('[id^="doc-"]');
+        expect(rows).to.have.lengthOf(1);
+        expect(rows[0].getAttribute('onclick')).to.contain(`%22${_id}%22`);
+        expect(rows[0].querySelectorAll('td').some((td) => td.text.trim() === '25')).to.equal(true);
+
+        const json = await request.get(`/db/${dbName}/export/${kdtUrlColName}`).query(query).expect(200).responseType('blob');
+        const jsonBody = json.body.toString();
+        expect(jsonBody).to.contain('"d":25');
+        expect(jsonBody).to.not.contain('"value"');
+
+        const csv = await request.get(`/db/${dbName}/expCsv/${kdtUrlColName}`).query(query).expect(200).responseType('blob');
+        const [header, line] = csv.body.toString().split('\n', 2);
+        expect(header).to.contain('"d"');
+        expect(header).to.not.contain('d.value');
+        expect(line.endsWith(',25')).to.equal(true);
+      } finally {
+        await client.db().collection(kdtColName).deleteOne({ _id });
+      }
+    });
+  });
 
   after(() => Promise.all([
     cleanAndCloseDb(client),

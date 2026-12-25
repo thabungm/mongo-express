@@ -1,5 +1,7 @@
 import { expect } from 'chai';
-import { Binary, BSON, ObjectId } from 'mongodb';
+import {
+  Binary, BSON, Double, ObjectId,
+} from 'mongodb';
 
 import { stringDocIDs, to_display } from '../../lib/filters.js';
 
@@ -20,6 +22,9 @@ describe('filters', function () {
     it('should test an ObjectId BSON type', () => {
       const input = new ObjectId();
       expect(stringDocIDs(input)).to.equal(input.toString());
+    });
+    it('should test a Double BSON type (keep-double-type AC3)', () => {
+      expect(stringDocIDs(new Double(25))).to.equal('25');
     });
     it('should test a not BSON type', () => {
       const input = {};

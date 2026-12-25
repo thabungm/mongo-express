@@ -1,7 +1,8 @@
 import {
-  BSON, Binary, Long, ObjectId,
+  BSON, BSONSymbol, Binary, Double, Int32, Long, ObjectId,
 } from 'mongodb';
 import { expect } from 'chai';
+import htmlParser from 'node-html-parser';
 import { createServer, getDocumentUrl } from '../../testHttpUtils.js';
 import {
   cleanAndCloseDb, initializeDb, getFirstDocumentId, testDbName as dbName, testCollection, testURLCollectionName,
@@ -11,6 +12,13 @@ const { UUID } = BSON;
 
 // const collectionName = mongoUtils.testCollectionName;
 const urlColName = testURLCollectionName;
+
+// The editor text exactly as the browser would see it (entities decoded).
+const editorText = (html) => htmlParser.parse(html).querySelector('#document').text;
+
+// Each run gets a collection of its own, so HubLaunch can run these cases side by side.
+const caseToken = (process.env.HULA_E2E_CASE_TOKEN || new ObjectId().toHexString())
+  .replaceAll(/[^\w-]/g, '-').slice(0, 60);
 
 describe('Router document', () => {
   let request;
@@ -159,6 +167,119 @@ describe('Router document', () => {
       expect(location).to.contain('sort[testValue]=-1');
       expect(location).to.contain('skip=10');
       await testCollection(db).deleteOne({ _id });
+    });
+  });
+
+  describe('keeps whole-number doubles as doubles', () => {
+    const kdtColName = `kdt-${caseToken}`;
+    const kdtUrlColName = encodeURIComponent(kdtColName);
+    const kdtCollection = () => db.db().collection(kdtColName);
+
+    // Created through the app so its cached collection list (checked by the :collection param) knows it.
+    before(() => request.post(`/db/${dbName}`).send({ collection: kdtColName }).expect(302));
+    after(() => kdtCollection().drop().catch(() => {}));
+
+    it('shows a whole-number double as Double() and other numbers as before (keep-double-type AC1)', async () => {
+      const _id = new ObjectId();
+      await kdtCollection().insertOne({
+        _id,
+        d: new Double(25),
+        f: new Double(4.4),
+        i: new Int32(7),
+        l: Long.fromNumber(5),
+        s: new BSONSymbol('x'),
+        n: { d: new Double(3) },
+        a: [new Double(1), 2.5],
+      });
+      try {
+        const res = await request.get(getDocumentUrl(dbName, kdtUrlColName, _id.toString())).expect(200);
+        const text = editorText(res.text);
+        expect(text).to.contain('d: Double(\'25\')');
+        expect(text).to.contain('d: Double(\'3\')');
+        expect(text).to.contain('Double(\'1\')');
+        expect(text).to.match(/\bi: 7,/);
+        expect(text).to.match(/\bf: 4\.4,/);
+        expect(text).to.match(/\bl: 5,/);
+        expect(text).to.match(/\bs: 'x',/);
+        expect(text).to.not.contain('NumberInt(');
+        expect(text).to.not.contain('NumberLong(');
+        expect(text).to.not.contain('value:');
+      } finally {
+        await kdtCollection().deleteOne({ _id });
+      }
+    });
+
+    it('saving the unchanged editor text keeps doubles and integers (keep-double-type AC2)', async () => {
+      const _id = new ObjectId();
+      await kdtCollection().insertOne({
+        _id, d: new Double(25), n: { d: new Double(3) }, a: [new Double(1)], i: new Int32(7), f: new Double(4.4),
+      });
+      try {
+        const url = getDocumentUrl(dbName, kdtUrlColName, _id.toString());
+        const res = await request.get(url).expect(200);
+        await request.put(url).send({ document: editorText(res.text) }).expect(302);
+
+        const result = await kdtCollection().findOne({
+          _id,
+          d: { $type: 'double' },
+          'n.d': { $type: 'double' },
+          'a.0': { $type: 'double' },
+          i: { $type: 'int' },
+          f: { $type: 'double' },
+        });
+        expect(result).to.not.equal(null);
+      } finally {
+        await kdtCollection().deleteOne({ _id });
+      }
+    });
+
+    it('opens, saves and deletes a document whose _id is a whole-number double (keep-double-type AC3)', async () => {
+      await kdtCollection().deleteOne({ _id: 379_001 });
+      await kdtCollection().insertOne({ _id: new Double(379_001), v: 'before' });
+      try {
+        const url = `/db/${dbName}/${kdtUrlColName}/379001`;
+        const res = await request.get(url).expect(200);
+        expect(res.text).to.match(/<title>379001 - Mongo Express<\/title>/);
+        expect(res.text).to.contain('Document 379001');
+        expect(res.text).to.not.contain('[object Object]');
+
+        await request.put(url).send({ document: editorText(res.text).replace('\'before\'', '\'after\'') }).expect(302);
+        const saved = await kdtCollection().findOne({ $and: [{ _id: 379_001 }, { _id: { $type: 'double' } }], v: 'after' });
+        expect(saved).to.not.equal(null);
+
+        await request.delete(url).expect(302);
+        expect(await kdtCollection().findOne({ _id: 379_001 })).to.equal(null);
+      } finally {
+        await kdtCollection().deleteOne({ _id: 379_001 });
+      }
+    });
+
+    it('single-field route still returns plain values (keep-double-type AC4)', async () => {
+      const _id = new ObjectId();
+      await kdtCollection().insertOne({
+        _id, d: new Double(25), l: Long.fromNumber(5), s: new BSONSymbol('x'), n: { d: new Double(3), l: Long.fromNumber(6) },
+      });
+      try {
+        const base = getDocumentUrl(dbName, kdtUrlColName, _id.toString());
+
+        const resD = await request.get(`${base}/d`).expect(200);
+        expect(resD.body).to.equal(25);
+        expect(resD.text).to.not.contain('low');
+        expect(resD.text).to.not.contain('value');
+
+        const resL = await request.get(`${base}/l`).expect(200);
+        expect(resL.body).to.equal(5);
+        expect(resL.text).to.not.contain('low');
+        expect(resL.text).to.not.contain('value');
+
+        const resN = await request.get(`${base}/n`).expect(200);
+        expect(resN.body).to.eql({ d: 3, l: 6 });
+
+        const resS = await request.get(`${base}/s`).expect(200);
+        expect(resS.text).to.equal('x');
+      } finally {
+        await kdtCollection().deleteOne({ _id });
+      }
     });
   });
 
